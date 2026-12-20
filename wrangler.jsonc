@@ -1,7 +1,8 @@
 {
   "name": "rcon-sh",
   "compatibility_date": "2026-12-01",
-  "assets": { "directory": "./" },
+  "main": "src/index.js",
+  "assets": { "directory": "./", "binding": "ASSETS", "run_worker_first": ["/", "/install.sh"] },
   "routes": [
     { "pattern": "rcon.sh", "custom_domain": true },
     { "pattern": "www.rcon.sh", "custom_domain": true }

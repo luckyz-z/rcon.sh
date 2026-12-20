@@ -7,7 +7,7 @@ printf '  The game server panel for every game.\\n\\n'
 printf '  The one-line installer is not out yet. It is on the way.\\n\\n'
 printf '  Until then:\\n'
 printf '    %sCode%s      https://github.com/imperiumhq/panel\\n' "$a" "$r"
-printf '    %sDiscord%s   https://discord.gg/T5n38kwYDq\\n' "$a" "$r"
+printf '    %sDiscord%s   https://discord.gg/gamepanel\\n' "$a" "$r"
 printf '    %sUpdates%s   https://x.com/ImperiumPanel\\n' "$a" "$r"
 printf '    %sWebsite%s   https://imperiumpanel.com\\n\\n' "$a" "$r"
 printf '  %sNothing was installed or changed on this machine.%s\\n\\n' "$d" "$r"

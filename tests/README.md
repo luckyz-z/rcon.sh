@@ -1,0 +1,21 @@
+# Installer tests
+
+`check.sh` lints the installer with shellcheck, checks it parses under dash and busybox sh, and checks an unsupported system is refused. It needs podman.
+
+`lab/` runs the installer on real cloud images in KVM virtual machines, inside a podman container, so nothing is installed on the host. Each machine gets 2 or 3 GB of memory; run at most two at a time.
+
+```sh
+export LAB=/path/to/an/empty/lab/directory
+podman build -t localhost/imperium-qemu-lab tests/lab
+tests/lab/fetch-images.sh
+podman build --format docker -t localhost/imperium-api:0.5.0-beta.1 ../imperium-api
+podman build --format docker -t localhost/imperium-panel:0.5.0-beta.1 ../panel
+mkdir -p "$LAB/www/daemon/v0.5.0-beta.1"
+cp imperiumd-v0.5.0-beta.1-linux-* SHA256SUMS "$LAB/www/daemon/v0.5.0-beta.1/"
+cp installer/install.sh "$LAB/www/"
+tests/lab/run-matrix.sh hub d12 r9
+```
+
+`serve.sh` starts a registry on 127.0.0.1:5000 and a file server on 127.0.0.1:8000 for the images, the daemon binaries and the script. Guests reach them at 10.0.2.2 through `IMPERIUM_IMAGE_REGISTRY`, `IMPERIUM_RELEASE_BASE` and `IMPERIUM_INSTALLER_URL`. The guests share a private network, 192.168.77.0/24; the `hub` machine at .10 runs the panel and API that nodes pair with.
+
+`run-matrix.sh` writes one line per check to `$LAB/results.txt`. Cases: `hub`, `d12`, `r9`, `u22`, `a64`, `hub-upgrade`, `d13`, `f45`, `a10`, `down-hub`.

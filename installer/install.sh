@@ -14,6 +14,11 @@ STATE=$ETC/install.conf
 LOG=${IMPERIUM_LOG:-/var/log/imperium-install.log}
 BIN=/usr/local/bin/imperiumd
 UNIT=/etc/systemd/system/imperiumd.service
+UPDATER=/usr/local/sbin/imperium-updater
+UPDATER_DIR=/var/lib/imperium-updater
+UPDATER_CONF=$ETC/updater.toml
+UPDATER_UNITS=/etc/systemd/system
+LAYOUT=1
 API_LOCAL_PORT=${IMPERIUM_API_LOCAL_PORT:-3080}
 DAEMON_PORT=8080
 SFTP_PORT=2022
@@ -33,6 +38,7 @@ API_URL=
 TOKEN=
 NODE_ADDRESS=${IMPERIUM_NODE_ADDRESS:-}
 VERSION=
+VERSION_GIVEN=0
 CHANNEL=
 YES=0
 DRY=0
@@ -603,6 +609,7 @@ check_answers() {
   if [ "$WANT_DAEMON" = 1 ] && [ -z "$TOKEN" ] && [ -n "$PANEL_URL" ] && [ "$WANT_API" = 0 ] && [ ! -s "$ETC/node.conf" ]; then
     warn "no node token given, so this node will not be paired yet"
   fi
+  [ -n "$VERSION" ] && VERSION_GIVEN=1
   if [ -z "$VERSION" ]; then
     case ${CHANNEL:-beta} in
       beta) VERSION=$BETA_VERSION ;;
@@ -611,11 +618,24 @@ check_answers() {
     esac
   fi
   VERSION=${VERSION#v}
+  installed=$(env_get IMPERIUM_VERSION)
+  if [ "$VERSION_GIVEN" = 0 ] && { [ "$WANT_API" = 1 ] || [ "$WANT_PANEL" = 1 ]; } && newer_version "$installed" "$VERSION"; then
+    say "Imperium $installed is installed, which is newer than $VERSION, so it stays on $installed"
+    VERSION=$installed
+  fi
   if [ "$WANT_DAEMON" = 1 ]; then
     detect_node_address
     [ -n "$NODE_ADDRESS" ] || die "could not find a public IP address for this machine, so the panel would not know how to reach it. Pass --node-address with the IP or domain name the panel should use."
   fi
 }
+
+newer_version() {
+  [ -n "$1" ] && [ "$1" != "$2" ] || return 1
+  top=$(printf '%s\n%s\n' "$1" "$2" | sed 's/-/~/' | sort -V | tail -n 1 | sed 's/~/-/')
+  [ "$top" = "$1" ]
+}
+
+updater_running() { [ "$(systemctl show -p ActiveState --value imperium-updater.service 2>/dev/null)" = activating ]; }
 
 port_busy() {
   hex=$(printf '%04X' "$1")
@@ -708,6 +728,7 @@ summary() {
     fi
   fi
   [ "$NEED_DOCKER" = 1 ] && say "Docker       not found, will be installed from Docker's own packages"
+  has_updater && say "Updates      from Admin, Updates in the panel; a small systemd service on this machine installs them"
   if [ -n "$FIREWALL" ]; then say "Firewall     $FIREWALL is on; the ports Imperium needs will be opened"; fi
   [ "$UPGRADE" = 1 ] && say "Existing     found an earlier install; it is upgraded and repaired, data is kept"
   if [ "$WANT_PANEL" = 1 ] || [ "$WANT_API" = 1 ]; then files="$DIR, $ETC"; else files="$ETC, $BIN"; fi
@@ -883,6 +904,7 @@ write_caddyfile() {
   } >"$DIR/Caddyfile"
 }
 
+has_updater() { [ "$WANT_API" = 1 ] && [ "$VERSION" != 0.5.0-beta.1 ]; }
 has_sandbox() { [ "$WANT_API" = 1 ] && [ "$VERSION" != 0.5.0-beta.1 ]; }
 
 write_compose() {
@@ -930,6 +952,7 @@ EOF
       API_URL: ${API_URL}
       TRUST_PROXY: "1"
 EOF
+      has_updater && printf '      UPDATER_DIR: /updater\n'
       if has_sandbox; then
         cat <<'EOF'
       PLUGIN_RUNNER_SOCKET: /run/imperium/plugins.sock
@@ -942,6 +965,10 @@ EOF
     volumes:
       - data:/data
 EOF
+      fi
+      if has_updater; then
+        printf '      - %s/inbox:/updater/inbox:z\n' "$UPDATER_DIR"
+        printf '      - %s/status:/updater/status:ro,z\n' "$UPDATER_DIR"
       fi
       cat <<'EOF'
     ports:
@@ -1055,6 +1082,7 @@ install_stack() {
   fi
   write_env
   write_caddyfile
+  if has_updater; then updater_folders; fi
   write_compose
   ok "wrote $DIR/compose.yml, .env and Caddyfile"
   say "pulling images, this can take a minute"
@@ -1073,6 +1101,9 @@ install_stack() {
       fi
     fi
     if [ "$ADMIN_DONE" != 1 ]; then make_admin; fi
+    if has_updater; then install_updater; else remove_updater; fi
+  else
+    remove_updater
   fi
   if [ "$WANT_PANEL" = 1 ]; then
     wait_healthy imperium-panel 60 || die "the panel did not start. Run 'cd $DIR && $COMPOSE logs panel' to see why."
@@ -1118,25 +1149,137 @@ sha256_of() {
   fi
 }
 
-install_daemon_binary() {
+fetch_imperiumd() {
   tag=v$VERSION
   asset=imperiumd-$tag-linux-$ARCH
-  fetch "$RELEASE_BASE/$tag/SHA256SUMS" "$WORK/SHA256SUMS" || die "could not download the checksums for $tag from $RELEASE_BASE. Check this machine can reach it."
+  [ -s "$WORK/$asset" ] && return 0
+  if [ ! -s "$WORK/SHA256SUMS" ]; then
+    fetch "$RELEASE_BASE/$tag/SHA256SUMS" "$WORK/SHA256SUMS" || { FETCH_ERROR="could not download the checksums for $tag from $RELEASE_BASE. Check this machine can reach it."; return 1; }
+  fi
   want=$(awk -v a="$asset" '$2==a || $2=="*"a {print $1}' "$WORK/SHA256SUMS")
-  [ -n "$want" ] || die "no checksum is published for $asset, so it was not installed."
+  [ -n "$want" ] || { FETCH_ERROR="no checksum is published for $asset, so it was not installed."; return 1; }
   if [ -x "$BIN" ] && [ "$(sha256_of "$BIN")" = "$want" ]; then
-    ok "imperiumd $tag is already installed"
+    cp "$BIN" "$WORK/$asset"
     return 0
   fi
   say "downloading $asset"
-  fetch "$RELEASE_BASE/$tag/$asset" "$WORK/$asset" || die "could not download $RELEASE_BASE/$tag/$asset. Check this machine can reach it."
-  got=$(sha256_of "$WORK/$asset")
-  [ "$want" = "$got" ] || die "the checksum of $asset does not match. The download is damaged or was changed; nothing was installed."
+  fetch "$RELEASE_BASE/$tag/$asset" "$WORK/$asset.part" || { FETCH_ERROR="could not download $RELEASE_BASE/$tag/$asset. Check this machine can reach it."; return 1; }
+  got=$(sha256_of "$WORK/$asset.part")
+  [ "$want" = "$got" ] || { rm -f "$WORK/$asset.part"; FETCH_ERROR="the checksum of $asset does not match. The download is damaged or was changed; nothing was installed."; return 1; }
+  mv "$WORK/$asset.part" "$WORK/$asset"
   ok "checksum verified"
-  install -m 0755 "$WORK/$asset" "$BIN.new"
-  mv -f "$BIN.new" "$BIN"
-  if has restorecon; then restorecon "$BIN" >/dev/null 2>&1 || true; fi
+}
+
+place_binary() {
+  install -m 0755 "$1" "$2.new"
+  mv -f "$2.new" "$2"
+  if has restorecon; then restorecon "$2" >/dev/null 2>&1 || true; fi
+}
+
+install_daemon_binary() {
+  FETCH_ERROR=
+  if [ -x "$BIN" ] && [ "$VERSION_GIVEN" = 0 ]; then
+    running=$("$BIN" --version 2>/dev/null | awk '{print $2}')
+    if newer_version "${running#v}" "$VERSION"; then
+      ok "imperiumd $running is newer and stays"
+      return 0
+    fi
+  fi
+  fetch_imperiumd || die "$FETCH_ERROR"
+  if [ -x "$BIN" ] && [ "$(sha256_of "$BIN")" = "$(sha256_of "$WORK/$asset")" ]; then
+    ok "imperiumd $tag is already installed"
+    return 0
+  fi
+  place_binary "$WORK/$asset" "$BIN"
   ok "installed $("$BIN" --version 2>/dev/null || printf 'imperiumd') at $BIN"
+}
+
+updater_folders() {
+  install -d -m 0700 "$UPDATER_DIR" "$UPDATER_DIR/backups"
+  install -d -m 0700 -o 10001 -g 10001 "$UPDATER_DIR/inbox"
+  install -d -m 0755 "$UPDATER_DIR/status"
+}
+
+write_updater_units() {
+  cat >"$UPDATER_UNITS/imperium-updater.path" <<EOF
+[Unit]
+Description=Watch for Imperium update requests
+Documentation=https://github.com/imperiumhq/daemon/blob/main/docs/updates.md
+
+[Path]
+PathExists=$UPDATER_DIR/inbox/request.json
+Unit=imperium-updater.service
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  cat >"$UPDATER_UNITS/imperium-updater.service" <<EOF
+[Unit]
+Description=Imperium updater
+Documentation=https://github.com/imperiumhq/daemon/blob/main/docs/updates.md
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$UPDATER serve
+TimeoutStartSec=infinity
+UMask=0077
+ProtectSystem=strict
+ReadWritePaths=$DIR $UPDATER_DIR $(dirname "$UPDATER")
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  if has restorecon; then restorecon "$UPDATER_UNITS/imperium-updater.path" "$UPDATER_UNITS/imperium-updater.service" >/dev/null 2>&1 || true; fi
+  run systemctl daemon-reload
+}
+
+install_updater() {
+  FETCH_ERROR=
+  if ! fetch_imperiumd; then
+    warn "$FETCH_ERROR"
+    updater_off
+    return 0
+  fi
+  place_binary "$WORK/$asset" "$UPDATER"
+  mkdir -p "$ETC"
+  chmod 700 "$ETC"
+  {
+    printf '# Written by the Imperium installer. Says where the updater finds the panel.\n'
+    printf 'dir = "%s"\n' "$DIR"
+    printf 'layout = %s\n' "$LAYOUT"
+  } >"$UPDATER_CONF.tmp"
+  mv "$UPDATER_CONF.tmp" "$UPDATER_CONF"
+  chmod 600 "$UPDATER_CONF"
+  write_updater_units
+  if run "$UPDATER" setup && run systemctl enable imperium-updater.service && run systemctl enable --now imperium-updater.path; then
+    ok "updates can be installed from Admin, Updates"
+  else
+    updater_off
+  fi
+}
+
+updater_off() {
+  rm -f "$UPDATER_DIR/status/helper.json"
+  warn "the updater could not be set up, so Admin, Updates shows the steps to do by hand. Everything else works. See $LOG."
+}
+
+remove_updater() {
+  [ -f "$UPDATER_UNITS/imperium-updater.path" ] || [ -e "$UPDATER" ] || return 0
+  run systemctl disable --now imperium-updater.path || true
+  run systemctl disable imperium-updater.service || true
+  rm -f "$UPDATER_UNITS/imperium-updater.path" "$UPDATER_UNITS/imperium-updater.service" "$UPDATER" "$UPDATER.previous" "$UPDATER.new" "$UPDATER_CONF"
+  rm -rf "$UPDATER_DIR/inbox" "$UPDATER_DIR/status"
+  run systemctl daemon-reload || true
 }
 
 write_unit() {
@@ -1288,6 +1431,11 @@ uninstall() {
       ask_yes "Remove Imperium? The database, game server files and settings are kept." || exit 0
     fi
   fi
+  updater_running && die "an update from the panel is running right now. Wait for it to finish, then run this again."
+  if [ -e "$UPDATER" ] || [ -f "$UPDATER_UNITS/imperium-updater.path" ]; then
+    remove_updater
+    ok "removed the updater"
+  fi
   if [ -f "$DIR/compose.yml" ] && has docker; then
     if docker compose version >/dev/null 2>&1; then COMPOSE="docker compose"; elif has docker-compose; then COMPOSE=docker-compose; fi
     if [ -n "$COMPOSE" ]; then
@@ -1297,7 +1445,7 @@ uninstall() {
   fi
   if [ -f "$UNIT" ] || [ -x "$BIN" ]; then
     run systemctl disable --now imperiumd || true
-    rm -f "$UNIT" "$BIN"
+    rm -f "$UNIT" "$BIN" "$BIN.previous" "$BIN.new" "$BIN.failed"
     run systemctl daemon-reload || true
     ok "removed the daemon"
   fi
@@ -1309,11 +1457,12 @@ uninstall() {
         ok "removed the game server containers"
       fi
     fi
-    rm -rf "$DIR" "$ETC" /var/lib/imperium
+    rm -rf "$DIR" "$ETC" /var/lib/imperium "$UPDATER_DIR"
     ok "deleted $DIR, $ETC and /var/lib/imperium"
   else
     [ -d "$DIR" ] && say "kept $DIR (settings and the APP_KEY) and the database volume"
     [ -d /var/lib/imperium ] && say "kept /var/lib/imperium (game server files) and $ETC"
+    [ -d "$UPDATER_DIR/backups" ] && say "kept the database backups in $UPDATER_DIR/backups"
     say "game server containers were left as they are"
     say "remove everything with: curl -fsSL rcon.sh | sudo sh -s -- --uninstall --purge"
   fi
@@ -1352,6 +1501,7 @@ main() {
     exit 0
   fi
   confirm
+  updater_running && die "an update from the panel is running right now. Wait for it to finish, then run this again."
   WORK=$(mktemp -d)
   trap 'rm -rf "$WORK"; if [ "$INTERACTIVE" = 1 ]; then stty echo 2>/dev/null <&3 || true; fi' EXIT
   trap 'exit 130' INT TERM

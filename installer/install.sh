@@ -899,7 +899,7 @@ write_env() {
   umask 077
   {
     printf '# Written by the Imperium installer. Keep this file: APP_KEY unlocks every secret in the database.\n'
-    printf '# Change IMPERIUM_VERSION and run "docker compose pull && docker compose up -d" to move to another version.\n'
+    printf '# To move to another version, run the installer again: curl -fsSL rcon.sh | sudo sh\n'
     printf 'IMPERIUM_VERSION=%s\n' "$VERSION"
     printf 'IMPERIUM_REGISTRY=%s\n' "$REGISTRY"
     printf 'IMPERIUM_COMPONENTS=%s\n' "$COMPONENTS"

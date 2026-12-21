@@ -6,3 +6,5 @@ README.md
 src
 .wrangler
 wrangler.jsonc
+installer
+tests

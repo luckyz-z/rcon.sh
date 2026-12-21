@@ -2,6 +2,7 @@
   "name": "rcon-sh",
   "compatibility_date": "2026-12-01",
   "main": "src/index.js",
+  "rules": [{ "type": "Text", "globs": ["**/*.sh"], "fallthrough": true }],
   "assets": { "directory": "./", "binding": "ASSETS", "run_worker_first": ["/", "/install.sh"] },
   "routes": [
     { "pattern": "rcon.sh", "custom_domain": true },

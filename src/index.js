@@ -6,6 +6,10 @@ const cli = /^(curl|wget|fetch|libfetch|httpie|aria2|powershell|go-http-client|p
 export default {
   async fetch(request, env) {
     const url = new URL(request.url)
+    if (url.protocol === 'http:') {
+      url.protocol = 'https:'
+      return Response.redirect(url.href, 301)
+    }
     const ua = request.headers.get('user-agent') || ''
     const html = (request.headers.get('accept') || '').includes('text/html')
     if (url.pathname === '/install.sh' || (url.pathname === '/' && (cli.test(ua) || !html) && !/mozilla/i.test(ua))) {

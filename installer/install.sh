@@ -1432,9 +1432,28 @@ EOF
   run systemctl daemon-reload
 }
 
+can_pair_itself() {
+  case $1 in imp2_*) "$BIN" games pair --help >/dev/null 2>&1 ;; *) return 1 ;; esac
+}
+
+pair_itself() {
+  set -- games pair --panel "$1" --address "$NODE_ADDRESS" --name "$(hostname)" --memory-mib "${mem:-0}" --disk-mib "${disk:-0}"
+  [ -n "$shown" ] && set -- "$@" --shown-panel "$shown"
+  if ! IMPERIUM_NODE_TOKEN=$token "$BIN" "$@" >"$WORK/pair.out" 2>&1; then
+    msg=$(sed -e 's/^imperiumd: //' "$WORK/pair.out" | tail -n 1)
+    die "${msg:-this node could not be paired with $panel.}"
+  fi
+  rm -f "$WORK/pair.out"
+}
+
+on_this_machine() {
+  case $1 in http://127.*|http://localhost|http://localhost:*|http://\[::1\]*) return 0 ;; *) return 1 ;; esac
+}
+
 enrol() {
   panel=$1
   token=$2
+  shown=${3:-}
   code=$(http_status "$panel/api/health")
   case $code in
     200) ;;
@@ -1444,6 +1463,11 @@ enrol() {
   mem=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
   disk=$(df -Pk /var/lib 2>/dev/null | awk 'NR==2{print int($4/1024)}')
   cpus=$(grep -c '^processor' /proc/cpuinfo 2>/dev/null || printf 1)
+  if can_pair_itself "$token"; then
+    pair_itself "$panel"
+    ok "paired with ${shown:-$panel}, and encrypted"
+    return 0
+  fi
   host=$NODE_ADDRESS
   case $host in *:*) host="[$host]" ;; esac
   req=$WORK/enrol.json
@@ -1465,12 +1489,22 @@ enrol() {
   (umask 077 && printf '%s' "$secret" >"$ETC/games.token.tmp") && mv "$ETC/games.token.tmp" "$ETC/games.token"
   {
     printf '# This node is paired with the panel below. The node key is in games.token.\n'
-    printf 'PANEL_URL=%s\n' "$panel"
+    printf 'PANEL_URL=%s\n' "${shown:-$panel}"
     printf 'NODE_UUID=%s\n' "$uuid"
     printf 'NODE_ADDRESS=%s\n' "$NODE_ADDRESS"
   } >"$ETC/node.conf"
   chmod 600 "$ETC/node.conf"
-  ok "paired with $panel"
+  [ -n "$shown" ] && call_locally "$panel"
+  ok "paired with ${shown:-$panel}"
+  case $panel in
+    http://*) on_this_machine "$panel" || warn "the panel or this daemon is an older version without encryption, and the panel uses http, so the node key went over the network readable. Update both, and they encrypt the connection and change the key on their own." ;;
+  esac
+}
+
+call_locally() {
+  { grep -v '^PANEL_LOCAL_URL=' "$ETC/node.conf"; printf 'PANEL_LOCAL_URL=%s\n' "$1"; } >"$ETC/node.conf.tmp"
+  chmod 600 "$ETC/node.conf.tmp"
+  mv "$ETC/node.conf.tmp" "$ETC/node.conf"
 }
 
 install_daemon() {
@@ -1485,9 +1519,9 @@ install_daemon() {
     if [ ! -s "$ETC/node.conf" ]; then
       t=$(dc exec -T api bun scripts/imperium.ts enrol-token "$(hostname)" 2>>"$LOG" | tail -n 1)
       [ -n "$t" ] || die "could not make a node token on the local API. See $LOG."
-      enrol "http://127.0.0.1:$API_LOCAL_PORT" "$t"
-      sed -i "s#^PANEL_URL=.*#PANEL_URL=$(site_url)#" "$ETC/node.conf"
+      enrol "http://127.0.0.1:$API_LOCAL_PORT" "$t" "$(site_url)"
     else
+      grep -qxF "PANEL_URL=$(site_url)" "$ETC/node.conf" && call_locally "http://127.0.0.1:$API_LOCAL_PORT"
       ok "this node is already paired with the local panel"
     fi
   elif [ -n "$TOKEN" ]; then
@@ -1525,7 +1559,9 @@ finish() {
   fi
   if [ "$WANT_DAEMON" = 1 ]; then
     if [ -s "$ETC/node.conf" ]; then
-      printf '  Node       %s, reached at http://%s:%s\n' "$(hostname)" "$NODE_ADDRESS" "$DAEMON_PORT"
+      scheme=http
+      grep -qx 'ENCRYPTED_ONLY=yes' "$ETC/node.conf" && scheme=https
+      printf '  Node       %s, reached at %s://%s:%s\n' "$(hostname)" "$scheme" "$NODE_ADDRESS" "$DAEMON_PORT"
       printf '             %sIt shows up under Admin, Nodes within a minute. Add ports for game servers there.%s\n' "$D" "$R"
     else
       printf '  Node       installed, not paired yet. In your panel open Admin, Nodes, Add node,\n'

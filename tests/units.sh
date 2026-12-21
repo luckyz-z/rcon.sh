@@ -114,3 +114,55 @@ try 0.6.0 "" api | grep -qx "sha256:$(h 1)" || fail "a newer list is refused"
 printf '{"issued_at":101}' >"$work/seen/release-index.json"
 try 0.6.0 "" api | grep -q 'older than one' || fail "a list older than the daemon has seen goes on"
 echo "ok release checks"
+
+ETC=$work/etc
+mkdir -p "$ETC"
+NODE_ADDRESS=198.51.100.7
+API_LOCAL_PORT=3080
+NEW='imp2_a-token'
+cat >"$work/imperiumd" <<'EOF'
+#!/bin/sh
+[ -n "${OLD_DAEMON:-}" ] && exit 2
+[ "$3" = --help ] && exit 0
+printf '%s\n' "$*" >"$PAIR_SEEN.args"
+printf '%s' "${IMPERIUM_NODE_TOKEN:-}" >"$PAIR_SEEN.token"
+[ -z "${PAIR_FAILS:-}" ] || { echo "imperiumd: the panel refused the node token" >&2; exit 1; }
+EOF
+chmod 755 "$work/imperiumd"
+BIN=$work/imperiumd PAIR_SEEN=$work/pair
+export PAIR_SEEN
+http_status() { printf 200; }
+post_json() { cp "$2" "$work/posted"; printf '{"token":"node-secret","nodeUuid":"6d3c1f0e-8a4b-4c55-9f61-2b9e6f0f7a11"}' >"$3"; printf 201; }
+forget() { rm -f "$work/posted" "$work/pair.args" "$work/pair.token" "$ETC/node.conf" "$ETC/games.token"; }
+
+forget
+enrol http://panel.example.com "$NEW" >"$work/said" 2>&1
+[ ! -e "$work/posted" ] || fail "a new token was sent to the panel"
+[ "$(cat "$work/pair.token")" = "$NEW" ] || fail "the daemon did not get the token"
+grep -q "$NEW" "$work/pair.args" && fail "the token shows up in the list of processes"
+grep -q -- '--panel http://panel.example.com --address 198.51.100.7' "$work/pair.args" || fail "the daemon was not told whom to pair with"
+grep -q -- '--shown-panel' "$work/pair.args" && fail "a far panel has no second address"
+(PAIR_FAILS=1; export PAIR_FAILS; enrol http://panel.example.com "$NEW") >"$work/said" 2>&1 && fail "a refused pairing goes on"
+grep -q 'the panel refused the node token' "$work/said" || fail "the reason of the daemon is lost"
+[ ! -e "$work/posted" ] || fail "a refused pairing falls back to sending the token"
+
+forget
+enrol http://127.0.0.1:3080 "$NEW" https://panel.example.com >"$work/said" 2>&1
+grep -q -- '--shown-panel https://panel.example.com' "$work/pair.args" || fail "the panel's own address is lost"
+
+forget
+enrol http://panel.example.com an-older-token >"$work/said" 2>&1
+grep -q '"token":"an-older-token"' "$work/posted" || fail "an older panel is not paired any more"
+grep -q '^PANEL_URL=http://panel.example.com$' "$ETC/node.conf" || fail "the panel is not kept"
+grep -q PANEL_LOCAL_URL "$ETC/node.conf" && fail "a far panel was taken for a local one"
+grep -q 'without encryption' "$work/said" || fail "nobody hears that the key went over http"
+[ "$(cat "$ETC/games.token")" = node-secret ] || fail "the node key is not kept"
+
+forget
+(OLD_DAEMON=1; export OLD_DAEMON; enrol http://127.0.0.1:3080 "$NEW" https://panel.example.com) >"$work/said" 2>&1
+grep -q '^PANEL_URL=https://panel.example.com$' "$ETC/node.conf" || fail "an older daemon does not get the panel's address"
+grep -q '^PANEL_LOCAL_URL=http://127.0.0.1:3080$' "$ETC/node.conf" || fail "the way over this machine is lost"
+grep -q 'without encryption' "$work/said" && fail "a panel on this machine needs no warning"
+call_locally http://127.0.0.1:4000
+[ "$(grep -c PANEL_LOCAL_URL "$ETC/node.conf")" = 1 ] || fail "the local address piles up"
+echo "ok pairing"

@@ -38,7 +38,7 @@ verify() {
 
 node_command() {
   "$vm" copy "$1" "$here/mktoken.sh" /root/mktoken.sh >/dev/null
-  on "$1" -- "ADMIN_PASSWORD=$PW sh /root/mktoken.sh $2" | tail -n 1 | sed "s#curl -fsSL rcon.sh | sudo sh#$GET | sudo $LAB_ENV sh#"
+  on "$1" -- "ADMIN_PASSWORD=$PW sh /root/mktoken.sh $2" | tail -n 1 | sed "s#curl -fsSL https://rcon.sh | sudo sh#$GET | sudo $LAB_ENV sh#"
 }
 
 hub() {

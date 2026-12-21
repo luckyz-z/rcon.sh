@@ -92,8 +92,8 @@ usage() {
   cat <<EOF
 Imperium installer $INSTALLER_VERSION (beta)
 
-  curl -fsSL rcon.sh | sh
-  curl -fsSL rcon.sh | sh -s -- [options]
+  curl -fsSL https://rcon.sh | sh
+  curl -fsSL https://rcon.sh | sh -s -- [options]
 
 Runs a short menu when a terminal is attached. Every answer is also a flag:
 
@@ -121,7 +121,7 @@ Runs a short menu when a terminal is attached. Every answer is also a flag:
   --help                this help
 
 Adding a node from the panel: copy the command from Admin, Nodes, Add node.
-It looks like: curl -fsSL rcon.sh | sudo sh -s -- --token=TOKEN --panel=URL
+It looks like: curl -fsSL https://rcon.sh | sudo sh -s -- --token=TOKEN --panel=URL
 
 Docs: https://imperiumpanel.com/docs/install
 EOF
@@ -900,7 +900,7 @@ write_env() {
   umask 077
   {
     printf '# Written by the Imperium installer. Keep this file: APP_KEY unlocks every secret in the database.\n'
-    printf '# To move to another version, run the installer again: curl -fsSL rcon.sh | sudo sh\n'
+    printf '# To move to another version, run the installer again: curl -fsSL https://rcon.sh | sudo sh\n'
     printf 'IMPERIUM_VERSION=%s\n' "$VERSION"
     printf 'IMPERIUM_REGISTRY=%s\n' "$REGISTRY"
     printf 'IMPERIUM_COMPONENTS=%s\n' "$COMPONENTS"
@@ -1241,7 +1241,7 @@ check_release() {
       ;;
   esac
   needs=$(release_field layout)
-  [ "${needs:-1}" -le "$LAYOUT" ] || die "$VERSION needs a newer installer than this one ($INSTALLER_VERSION). Run: curl -fsSL rcon.sh | sudo sh"
+  [ "${needs:-1}" -le "$LAYOUT" ] || die "$VERSION needs a newer installer than this one ($INSTALLER_VERSION). Run: curl -fsSL https://rcon.sh | sudo sh"
 }
 
 pull_images() {
@@ -1624,7 +1624,7 @@ uninstall() {
     [ -d /var/lib/imperium ] && say "kept /var/lib/imperium (game server files) and $ETC"
     [ -d "$UPDATER_DIR/backups" ] && say "kept the database backups in $UPDATER_DIR/backups"
     say "game server containers were left as they are"
-    say "remove everything with: curl -fsSL rcon.sh | sudo sh -s -- --uninstall --purge"
+    say "remove everything with: curl -fsSL https://rcon.sh | sudo sh -s -- --uninstall --purge"
   fi
   printf '\n  Docker and any firewall rules were left in place.\n\n'
 }

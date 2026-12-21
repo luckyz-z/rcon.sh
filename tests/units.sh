@@ -88,7 +88,7 @@ try() {
     fetch() { cp "$work/$SERVED" "$2"; }
     has_ed25519() { [ "${NO_OPENSSL:-0}" = 0 ]; }
     pkg_install() { return 1; }
-    UPDATER_DIR=$work/seen
+    UPDATER_DIR=$work/seen NODE_STATE=$work/seen
     VERSION=$1 OLD_VERSION=${2:-} ARCH=amd64
     check_release && release_field "$3"
   ) 2>&1
@@ -109,4 +109,8 @@ try 0.5.0-beta.1 "" api | grep -q 'before releases were signed' || fail "beta.1 
 SERVED=good.json
 printf '{"issued_at":101}' >"$work/seen/seen.json"
 try 0.6.0 "" api | grep -q 'older than one' || fail "an older list goes on"
+printf '{"issued_at":99}' >"$work/seen/seen.json"
+try 0.6.0 "" api | grep -qx "sha256:$(h 1)" || fail "a newer list is refused"
+printf '{"issued_at":101}' >"$work/seen/release-index.json"
+try 0.6.0 "" api | grep -q 'older than one' || fail "a list older than the daemon has seen goes on"
 echo "ok release checks"

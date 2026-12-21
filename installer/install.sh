@@ -16,6 +16,7 @@ BIN=/usr/local/bin/imperiumd
 UNIT=/etc/systemd/system/imperiumd.service
 UPDATER=/usr/local/sbin/imperium-updater
 UPDATER_DIR=/var/lib/imperium-updater
+NODE_STATE=/var/lib/imperium
 UPDATER_CONF=$ETC/updater.toml
 UPDATER_UNITS=/etc/systemd/system
 LAYOUT=1
@@ -1226,7 +1227,7 @@ check_release() {
     ensure_openssl
     fetch "$INDEX_URL" "$WORK/index.json" || die "could not download the signed list of releases from $INDEX_URL. Nothing was changed. Check this machine can reach it."
     open_list "$WORK/index.json" || die "the list of releases is not signed by Imperium, so nothing was installed. If this machine runs in FIPS mode, its OpenSSL can not check Ed25519 signatures."
-    seen=$(sed -n 's/.*"issued_at":[[:space:]]*\([0-9]*\).*/\1/p' "$UPDATER_DIR/seen.json" 2>/dev/null | head -n 1)
+    seen=$(cat "$UPDATER_DIR/seen.json" "$NODE_STATE/release-index.json" 2>/dev/null | sed 's/}/}\n/g' | sed -n 's/.*"issued_at":[[:space:]]*\([0-9]*\).*/\1/p' | sort -n | tail -n 1)
     issued=$(awk '$1 == "issued" {print $2; exit}' "$WORK/list")
     [ "${issued:-0}" -ge "${seen:-0}" ] || die "the list of releases is older than one this machine has seen before, so nothing was installed. Try again later."
     RELEASE_LINE=$(release_line "$VERSION" <"$WORK/list")

@@ -883,6 +883,8 @@ write_caddyfile() {
   } >"$DIR/Caddyfile"
 }
 
+has_sandbox() { [ "$WANT_API" = 1 ] && [ "$VERSION" != 0.5.0-beta.1 ]; }
+
 write_compose() {
   {
     printf '# Written by the Imperium installer. Settings live in .env next to this file.\n'
@@ -913,17 +915,70 @@ write_compose() {
     depends_on:
       postgres:
         condition: service_healthy
+EOF
+      if has_sandbox; then
+        cat <<'EOF'
+      plugins:
+        condition: service_started
+EOF
+      fi
+      cat <<'EOF'
     environment:
       DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD}@postgres:5432/imperium
       APP_KEY: ${APP_KEY}
       PANEL_URL: ${PANEL_URL}
       API_URL: ${API_URL}
       TRUST_PROXY: "1"
+EOF
+      if has_sandbox; then
+        cat <<'EOF'
+      PLUGIN_RUNNER_SOCKET: /run/imperium/plugins.sock
     volumes:
       - data:/data
+      - plugins:/run/imperium:ro
+EOF
+      else
+        cat <<'EOF'
+    volumes:
+      - data:/data
+EOF
+      fi
+      cat <<'EOF'
     ports:
       - "127.0.0.1:${API_LOCAL_PORT}:3080"
     networks: [internal, web]
+
+EOF
+    fi
+    if has_sandbox; then
+      cat <<'EOF'
+  # Runs sandboxed plugin code: no network, no secrets, none of the panel's files.
+  plugins:
+    image: ${IMPERIUM_REGISTRY}/api:${IMPERIUM_VERSION}
+    container_name: imperium-plugins
+    command: ["tini", "--", "bun", "/runner/runner/main.ts"]
+    restart: unless-stopped
+    user: "0:10001"
+    network_mode: none
+    ipc: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID]
+    security_opt:
+      - no-new-privileges:true
+      - label=level:s0
+    pids_limit: 512
+    mem_limit: 1g
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=256m,mode=1733
+      - /data:ro,size=4k,mode=0700
+    volumes:
+      - plugins:/run/imperium
+    healthcheck:
+      test: ["CMD", "test", "-S", "/run/imperium/plugins.sock"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
 
 EOF
     fi
@@ -968,6 +1023,7 @@ EOF
     [ "$WANT_API" = 1 ] && printf '  internal: {}\n'
     printf '\nvolumes:\n  caddy-data: {}\n  caddy-config: {}\n'
     [ "$WANT_API" = 1 ] && printf '  postgres: {}\n  data: {}\n'
+    has_sandbox && printf '  plugins: {}\n'
     return 0
   } >"$DIR/compose.yml"
 }
@@ -1011,6 +1067,11 @@ install_stack() {
     wait_healthy imperium-api 120 || die "the API did not become healthy. Run 'cd $DIR && $COMPOSE logs api' to see why."
     ok "API is up and the database is migrated"
     dc exec -T api bun scripts/imperium.ts setup >>"$LOG" 2>&1 || die "setting up the database failed. See $LOG."
+    if has_sandbox; then
+      if wait_healthy imperium-plugins 30; then ok "plugin sandbox is up"
+      else warn "the plugin sandbox did not start, so sandboxed plugins stay off. Run 'cd $DIR && $COMPOSE logs plugins' to see why."
+      fi
+    fi
     if [ "$ADMIN_DONE" != 1 ]; then make_admin; fi
   fi
   if [ "$WANT_PANEL" = 1 ]; then

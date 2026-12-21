@@ -8,7 +8,7 @@ version=${VERSION:-0.5.0-beta.1}
 www=$LAB/www
 
 start() {
-  mkdir -p "$www/daemon/v$version"
+  mkdir -p "$www/daemon/v$version" "$LAB/digests"
   cp "$repo/installer/install.sh" "$www/install.sh"
   if [ -d "$LAB/release/daemon/v$version" ]; then
     cp "$LAB/release/daemon/v$version/"* "$www/daemon/v$version/"
@@ -21,10 +21,11 @@ start() {
   sleep 2
   for img in api panel; do
     if podman image exists "localhost/imperium-$img:$version"; then
-      podman push -q --tls-verify=false "localhost/imperium-$img:$version" "127.0.0.1:5000/imperiumhq/$img:$version"
+      podman push -q --tls-verify=false --digestfile "$LAB/digests/$img-$version" "localhost/imperium-$img:$version" "127.0.0.1:5000/imperiumhq/$img:$version"
       echo "pushed imperiumhq/$img:$version"
     fi
   done
+  "$here/sign-list.sh"
   if [ ! -f "$LAB/www.pid" ] || ! kill -0 "$(cat "$LAB/www.pid")" 2>/dev/null; then
     nohup python3 -I -m http.server 8000 --bind 127.0.0.1 --directory "$www" >"$LAB/www.log" 2>&1 &
     echo $! >"$LAB/www.pid"

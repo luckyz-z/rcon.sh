@@ -1,0 +1,2 @@
+FROM quay.io/fedora/fedora:latest
+RUN dnf -y install --setopt=install_weak_deps=False qemu-system-x86-core qemu-system-aarch64-core qemu-img edk2-aarch64 xorriso openssh-clients procps-ng iproute && dnf clean all

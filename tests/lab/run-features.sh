@@ -132,8 +132,8 @@ for c in ${*:-u24 d12 r9 up}; do
     d12) clean d12 debian-12 2 "" ;;
     r9)
       clean r9 rocky-9 3 "dnf -y -q install firewalld && systemctl enable --now firewalld"
-      timed rocky-9 "SELinux is still enforcing with no denials for Imperium" on r9 -- 'getenforce | grep -qx Enforcing && ! ausearch -m avc -ts boot 2>/dev/null | grep -E "imperium|bun|tini"'
-      timed rocky-9 "Docker with its own SELinux separation turned on" on r9 -- "sed -i 's/{/{\"selinux-enabled\": true, /' /etc/docker/daemon.json && systemctl restart docker && cd /opt/imperium && docker compose up -d --force-recreate >/dev/null 2>&1; sleep 20; docker info -f '{{.SecurityOptions}}' | grep selinux; ps -eZo label,args | grep '[r]unner/main.ts'"
+      timed rocky-9 "SELinux is still enforcing with no denials for Imperium" on r9 -- 'getenforce | grep -qx Enforcing && ! ausearch --input-logs -m avc -ts boot 2>/dev/null | grep -E "imperium|bun|tini"'
+      timed rocky-9 "Docker with its own SELinux separation turned on" on r9 -- "sed -i 's/{/{\"selinux-enabled\": true, /' /etc/docker/daemon.json && systemctl restart docker && cd /opt/imperium && docker compose up -d --force-recreate >/dev/null 2>&1; sleep 20; docker info -f '{{.SecurityOptions}}' | grep selinux; ps -eo label,args | grep '[r]unner/main.ts'"
       timed rocky-9 "plugins run sandboxed with it too" features r9 plugins
       ;;
     up) upgrade up ubuntu-24.04 4 ;;

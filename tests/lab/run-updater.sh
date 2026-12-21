@@ -4,7 +4,7 @@ set -eu
 LAB=${LAB:?set LAB to the lab directory}
 export LAB
 INDEX_URL=${INDEX_URL:?set INDEX_URL to the test index the images and imperiumd were built for}
-PUBKEY=${PUBKEY:?set PUBKEY to its public key}
+PUBKEY=${PUBKEY:?set PUBKEY to its public key, in hex}
 here=$(cd "$(dirname "$0")" && pwd)
 vm=$here/vm.sh
 results=$LAB/updater.txt
@@ -43,6 +43,7 @@ services:
     environment:
       IMPERIUM_INDEX_URL: $INDEX_URL
       IMPERIUM_RELEASE_PUBKEY: $PUBKEY
+      NODE_ENV: development
 EOF
 cd /opt/imperium && docker compose up -d >/dev/null 2>&1; i=0; while [ \$i -lt 60 ] && [ \"\$(docker inspect -f '{{.State.Health.Status}}' imperium-api)\" != healthy ]; do i=\$((i+1)); sleep 2; done"
 }
@@ -102,8 +103,31 @@ hostile_requests() {
 cut_short() {
   login
   api POST /admin/updates/panel "{\"version\":\"$1\",\"password\":\"$PW\"}" >/dev/null
-  on 'f=/var/lib/imperium-updater/status/status.json; i=0; while [ $i -lt 300 ] && ! { grep -q "\"state\": \"running\"" $f && grep -q "^  \"step\": \"backup\"" $f; }; do i=$((i+1)); sleep 1; done; systemctl kill -s KILL imperium-updater.service; sleep 3; systemctl start imperium-updater.service
+  on 'f=/var/lib/imperium-updater/status/status.json; i=0; while [ $i -lt 300 ] && ! { grep -q "\"state\": \"running\"" $f && grep -q "^  \"step\": \"backup\"" $f; }; do i=$((i+1)); sleep 1; done; systemctl kill -s KILL imperium-updater.service; i=0; while [ $i -lt 120 ] && grep -q "^  \"state\": \"running\"" $f; do i=$((i+1)); sleep 5; done
+    docker inspect -f "{{.State.Health.Status}}" imperium-api | grep -qx healthy
     grep "\"state\"" $f; ! grep -q "\"state\": \"running\"" $f'
+}
+
+refused() {
+  login
+  on "imperium-updater retry" >/dev/null
+  update_to "$1" rolled_back "$GOOD" && update_to "$1" rolled_back "$GOOD" && update_to "$1" failed "$GOOD" && on "imperium-updater status | grep -q 'imperium-updater retry'"
+}
+
+plugin_table() {
+  on 'docker exec -i imperium-postgres psql -U postgres -d imperium -v ON_ERROR_STOP=1 -c "create role plugin_lab_notes nologin" -c "create schema plugin_lab_notes authorization plugin_lab_notes" -c "set role plugin_lab_notes" -c "create table plugin_lab_notes.notes (n int)"'
+}
+
+plugin_owner() {
+  on 'docker exec -i imperium-postgres psql -U postgres -d imperium -v ON_ERROR_STOP=1 -c "set role plugin_lab_notes" -c "insert into plugin_lab_notes.notes values (1)"'
+}
+
+restore_and_hang_up() {
+  on "(printf 'restore\n'; sleep 30) | timeout -s KILL 6 script -qec 'imperium-updater restore' /dev/null >/dev/null 2>&1; i=0; while [ \$i -lt 60 ] && [ -e /var/lib/imperium-updater/restore.json ]; do i=\$((i+1)); sleep 5; done; grep -q '\"ok\": true' /var/lib/imperium-updater/restore-result.json && docker inspect -f '{{.State.Health.Status}}' imperium-api | grep -qx healthy"
+}
+
+flood() {
+  on "docker exec -d imperium-api sh -c 'i=0; while [ \$i -lt 300 ]; do echo x > /updater/inbox/request.json; i=\$((i+1)); sleep 1; done'; $GET | env $LAB_ENV sh && systemctl is-active imperium-updater.path"
 }
 
 restore() {
@@ -117,10 +141,16 @@ timed "the helper is there and the API can not write its status" has_helper
 "$vm" copy "$name" "$here/verify.sh" /root/verify.sh >/dev/null
 timed "a game server runs" on "ADMIN_LOGIN=admin ADMIN_PASSWORD=$PW NODES=1 WANT_VERSION=$OLD sh /root/verify.sh"
 timed "hostile requests change nothing" hostile_requests
+timed "a plugin has its own tables" plugin_table
 timed "update the panel to $GOOD" update_to "$GOOD" "done" "$GOOD"
 timed "update the node and leave game servers alone" node_update
 timed "$BAD is unhealthy and $GOOD comes back" update_to "$BAD" rolled_back "$GOOD"
-timed "an update killed halfway ends in a known state" cut_short "$BAD"
+on "imperium-updater retry"
+timed "an update killed halfway ends in a known state by itself" cut_short "$BAD"
+timed "a version that failed twice is not tried again" refused "$BAD"
+timed "a restore whose window closes still finishes" restore_and_hang_up
+timed "a plugin with its own tables works after the restore" plugin_owner
+timed "a flood of requests does not stop the installer" flood
 timed "restore the database by hand" restore
 timed "re-running the installer keeps the newer version" on "$GET | env $LAB_ENV sh && grep -q IMPERIUM_VERSION=$GOOD /opt/imperium/.env"
 timed "uninstall removes the updater and keeps its backups" on "$GET | env $LAB_ENV sh -s -- --uninstall --yes && test ! -e /usr/local/sbin/imperium-updater && test ! -e /etc/systemd/system/imperium-updater.path && ls /var/lib/imperium-updater/backups/*.dump"

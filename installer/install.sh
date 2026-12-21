@@ -19,6 +19,9 @@ UPDATER_DIR=/var/lib/imperium-updater
 UPDATER_CONF=$ETC/updater.toml
 UPDATER_UNITS=/etc/systemd/system
 LAYOUT=1
+RELEASE_KEYS=MCowBQYDK2VwAyEAZqh/JY1TNgAg/+dL4/gr6XXTly3kwBbIFv1eCp437po=
+INDEX_URL=https://github.com/imperiumhq/daemon/releases/download/release-index/index.json
+PINNED='release 0.5.0-beta.1 layout=1 api=sha256:c6360d8f18d8e3a6af05a21be91c11c9807c7727bb300ffb63b0e3c5731596e5 panel=sha256:7179aaa3707fe90d96f3a896e000c12d654fbc75ef2ce30a5ae53fc99f620ad3 linux-amd64=887ff0e46f18d0eaf1dc15e4a059ccde48ec5165a5e27dc0a99cf85df9862416 linux-arm64=80785a95b2bf199d61cab6467c23e2affb16cfad2d46f66f43ee490f06b2eecd'
 API_LOCAL_PORT=${IMPERIUM_API_LOCAL_PORT:-3080}
 DAEMON_PORT=8080
 SFTP_PORT=2022
@@ -39,6 +42,10 @@ TOKEN=
 NODE_ADDRESS=${IMPERIUM_NODE_ADDRESS:-}
 VERSION=
 VERSION_GIVEN=0
+OLD_VERSION=
+BACKUP=
+RELEASE_LINE=
+UPDATER_HELD=0
 CHANNEL=
 YES=0
 DRY=0
@@ -619,6 +626,7 @@ check_answers() {
   fi
   VERSION=${VERSION#v}
   installed=$(env_get IMPERIUM_VERSION)
+  OLD_VERSION=$installed
   if [ "$VERSION_GIVEN" = 0 ] && { [ "$WANT_API" = 1 ] || [ "$WANT_PANEL" = 1 ]; } && newer_version "$installed" "$VERSION"; then
     say "Imperium $installed is installed, which is newer than $VERSION, so it stays on $installed"
     VERSION=$installed
@@ -635,7 +643,39 @@ newer_version() {
   [ "$top" = "$1" ]
 }
 
-updater_running() { [ "$(systemctl show -p ActiveState --value imperium-updater.service 2>/dev/null)" = activating ]; }
+updater_unfinished() {
+  [ -e "$UPDATER_DIR/restore.json" ] || grep -q '^  "state": "running"' "$UPDATER_DIR/status/status.json" 2>/dev/null
+}
+
+hold_updater() {
+  [ -d "$UPDATER_DIR" ] || return 0
+  run systemctl stop imperium-updater.path || true
+  UPDATER_HELD=1
+  if updater_unfinished; then
+    say "an update or restore started earlier is not finished; waiting for it"
+    run systemctl start imperium-updater.service || true
+  fi
+  has flock || { warn "flock is missing, so this can not check that no update is running"; return 0; }
+  exec 9>"$UPDATER_DIR/lock"
+  if ! flock -n 9; then
+    say "an update from the panel is running; waiting for it to finish"
+    flock -w "$1" 9 || return 1
+  fi
+  [ ! -e "$UPDATER_DIR/restore.json" ] || return 1
+  if updater_unfinished; then
+    warn "an earlier update never finished; this run repairs it"
+    rm -f "$UPDATER_DIR/status/status.json"
+  fi
+  return 0
+}
+
+let_updater_go() {
+  [ "$UPDATER_HELD" = 1 ] || return 0
+  UPDATER_HELD=0
+  exec 9>&-
+  [ -f "$UPDATER_UNITS/imperium-updater.path" ] || return 0
+  run systemctl start imperium-updater.path || true
+}
 
 port_busy() {
   hex=$(printf '%04X' "$1")
@@ -1072,6 +1112,8 @@ wait_healthy() {
 
 install_stack() {
   step "Installing the panel stack"
+  pull_images
+  backup_before_upgrade
   mkdir -p "$DIR/certs"
   chmod 755 "$DIR"
   if [ "$TLS" = custom ] && [ -n "$CERT" ]; then
@@ -1085,14 +1127,11 @@ install_stack() {
   if has_updater; then updater_folders; fi
   write_compose
   ok "wrote $DIR/compose.yml, .env and Caddyfile"
-  say "pulling images, this can take a minute"
-  if ! dc pull -q >>"$LOG" 2>&1; then
-    dc pull >>"$LOG" 2>&1 || die "could not download the Imperium $VERSION images from $REGISTRY. Check this machine can reach it. See $LOG."
-  fi
-  ok "images for $VERSION are here"
+  if [ "$WANT_API" = 1 ]; then dc pull -q postgres >>"$LOG" 2>&1 || die "could not download the Postgres image. Check this machine can reach docker.io. See $LOG."; fi
+  dc pull -q caddy >>"$LOG" 2>&1 || die "could not download the Caddy image. Check this machine can reach docker.io. See $LOG."
   dc up -d --remove-orphans >>"$LOG" 2>&1 || die "the containers did not start. Run 'cd $DIR && $COMPOSE logs' to see why."
   if [ "$WANT_API" = 1 ]; then
-    wait_healthy imperium-api 120 || die "the API did not become healthy. Run 'cd $DIR && $COMPOSE logs api' to see why."
+    wait_healthy imperium-api 120 || die "the API did not become healthy. Run 'cd $DIR && $COMPOSE logs api' to see why.${BACKUP:+ The database from before this upgrade is in $BACKUP.}"
     ok "API is up and the database is migrated"
     dc exec -T api bun scripts/imperium.ts setup >>"$LOG" 2>&1 || die "setting up the database failed. See $LOG."
     if has_sandbox; then
@@ -1149,15 +1188,97 @@ sha256_of() {
   fi
 }
 
+has_ed25519() { has openssl && openssl pkeyutl -help 2>&1 | grep -q -e -rawin; }
+
+ensure_openssl() {
+  has_ed25519 && return 0
+  say "installing OpenSSL to check the release's signature"
+  [ "$FAMILY" = debian ] && run apt-get update -q
+  pkg_install openssl || true
+  has_ed25519 || die "OpenSSL 3 or newer is needed to check that the release is genuine, and it could not be installed. Nothing was changed. Install openssl and run this again."
+}
+
+signed_by_us() {
+  for k in $RELEASE_KEYS; do
+    printf -- '-----BEGIN PUBLIC KEY-----\n%s\n-----END PUBLIC KEY-----\n' "$k" >"$WORK/key.pem"
+    openssl pkeyutl -verify -pubin -inkey "$WORK/key.pem" -rawin -in "$1" -sigfile "$2" >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+
+open_list() {
+  json_get list "$1" | base64 -d >"$WORK/list" 2>/dev/null || return 1
+  json_get list_signature "$1" | base64 -d >"$WORK/list.sig" 2>/dev/null || return 1
+  [ -s "$WORK/list" ] && [ -s "$WORK/list.sig" ] || return 1
+  { printf 'imperium-install-list-v1\n'; cat "$WORK/list"; } >"$WORK/list.message"
+  signed_by_us "$WORK/list.message" "$WORK/list.sig"
+}
+
+release_line() { awk -v v="$1" '($1 == "release" || $1 == "withdrawn") && $2 == v {print; exit}'; }
+release_field() { printf '%s\n' "$RELEASE_LINE" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -n 1; }
+
+check_release() {
+  step "Checking the release"
+  RELEASE_LINE=$(printf '%s\n' "$PINNED" | release_line "$VERSION")
+  if [ -n "$RELEASE_LINE" ]; then
+    say "$VERSION came out before releases were signed, so it is checked against digests written into this installer"
+  else
+    ensure_openssl
+    fetch "$INDEX_URL" "$WORK/index.json" || die "could not download the signed list of releases from $INDEX_URL. Nothing was changed. Check this machine can reach it."
+    open_list "$WORK/index.json" || die "the list of releases is not signed by Imperium, so nothing was installed. If this machine runs in FIPS mode, its OpenSSL can not check Ed25519 signatures."
+    seen=$(sed -n 's/.*"issued_at":[[:space:]]*\([0-9]*\).*/\1/p' "$UPDATER_DIR/seen.json" 2>/dev/null | head -n 1)
+    issued=$(awk '$1 == "issued" {print $2; exit}' "$WORK/list")
+    [ "${issued:-0}" -ge "${seen:-0}" ] || die "the list of releases is older than one this machine has seen before, so nothing was installed. Try again later."
+    RELEASE_LINE=$(release_line "$VERSION" <"$WORK/list")
+    [ -n "$RELEASE_LINE" ] || die "$VERSION is not in the signed list of releases, so nothing was installed."
+    ok "the release list is signed by Imperium"
+  fi
+  case $RELEASE_LINE in
+    withdrawn*)
+      [ "$VERSION" = "$OLD_VERSION" ] || die "$VERSION was withdrawn. Pick another version with --version, or wait for the next one."
+      warn "$VERSION was withdrawn. It is repaired because it is installed here; update to a newer one soon."
+      ;;
+  esac
+  needs=$(release_field layout)
+  [ "${needs:-1}" -le "$LAYOUT" ] || die "$VERSION needs a newer installer than this one ($INSTALLER_VERSION). Run: curl -fsSL rcon.sh | sudo sh"
+}
+
+pull_images() {
+  say "downloading images, this can take a minute"
+  for image in api panel; do
+    [ "$image" = api ] && [ "$WANT_API" = 0 ] && continue
+    [ "$image" = panel ] && [ "$WANT_PANEL" = 0 ] && continue
+    digest=$(release_field "$image")
+    [ -n "$digest" ] || die "$VERSION was published without the $image image. Nothing was changed."
+    run docker pull -q "$REGISTRY/$image@$digest" || die "could not download the $image image of $VERSION from $REGISTRY. Check this machine can reach it. See $LOG."
+    run docker tag "$REGISTRY/$image@$digest" "$REGISTRY/$image:$VERSION" || die "could not name the $image image. See $LOG."
+  done
+  ok "images for $VERSION are here and are the ones that were released"
+}
+
+backup_before_upgrade() {
+  [ "$WANT_API" = 1 ] && [ -n "$OLD_VERSION" ] && [ "$OLD_VERSION" != "$VERSION" ] || return 0
+  if [ "$(docker inspect -f '{{.State.Running}}' imperium-postgres 2>/dev/null)" != true ]; then
+    warn "the database is not running, so there is no backup from before this upgrade"
+    return 0
+  fi
+  install -d -m 0700 "$DIR/backups"
+  BACKUP=$DIR/backups/$(date +%Y%m%d%H%M%S)-before-$VERSION.dump
+  if ! (umask 077 && docker exec imperium-postgres pg_dump -U postgres -Fc imperium >"$BACKUP.part" 2>>"$LOG") || [ ! -s "$BACKUP.part" ]; then
+    rm -f "$BACKUP.part"
+    die "the database could not be backed up, so nothing was upgraded. Is the disk full? See $LOG."
+  fi
+  mv "$BACKUP.part" "$BACKUP"
+  find "$DIR/backups" -name '*-before-*.dump' | sort | sed '$d' | sed '$d' | sed '$d' | while IFS= read -r old; do rm -f "$old"; done
+  ok "backed up the database to $BACKUP"
+}
+
 fetch_imperiumd() {
   tag=v$VERSION
   asset=imperiumd-$tag-linux-$ARCH
   [ -s "$WORK/$asset" ] && return 0
-  if [ ! -s "$WORK/SHA256SUMS" ]; then
-    fetch "$RELEASE_BASE/$tag/SHA256SUMS" "$WORK/SHA256SUMS" || { FETCH_ERROR="could not download the checksums for $tag from $RELEASE_BASE. Check this machine can reach it."; return 1; }
-  fi
-  want=$(awk -v a="$asset" '$2==a || $2=="*"a {print $1}' "$WORK/SHA256SUMS")
-  [ -n "$want" ] || { FETCH_ERROR="no checksum is published for $asset, so it was not installed."; return 1; }
+  want=$(release_field "linux-$ARCH")
+  [ -n "$want" ] || { FETCH_ERROR="$VERSION has no daemon for $ARCH, so it was not installed."; return 1; }
   if [ -x "$BIN" ] && [ "$(sha256_of "$BIN")" = "$want" ]; then
     cp "$BIN" "$WORK/$asset"
     return 0
@@ -1165,9 +1286,9 @@ fetch_imperiumd() {
   say "downloading $asset"
   fetch "$RELEASE_BASE/$tag/$asset" "$WORK/$asset.part" || { FETCH_ERROR="could not download $RELEASE_BASE/$tag/$asset. Check this machine can reach it."; return 1; }
   got=$(sha256_of "$WORK/$asset.part")
-  [ "$want" = "$got" ] || { rm -f "$WORK/$asset.part"; FETCH_ERROR="the checksum of $asset does not match. The download is damaged or was changed; nothing was installed."; return 1; }
+  [ "$want" = "$got" ] || { rm -f "$WORK/$asset.part"; FETCH_ERROR="$asset is not the file that was released. The download is damaged or was changed; nothing was installed."; return 1; }
   mv "$WORK/$asset.part" "$WORK/$asset"
-  ok "checksum verified"
+  ok "$asset is the one that was released"
 }
 
 place_binary() {
@@ -1195,7 +1316,7 @@ install_daemon_binary() {
 }
 
 updater_folders() {
-  install -d -m 0700 "$UPDATER_DIR" "$UPDATER_DIR/backups"
+  install -d -m 0700 "$UPDATER_DIR" "$UPDATER_DIR/backups" "$UPDATER_DIR/taken"
   install -d -m 0700 -o 10001 -g 10001 "$UPDATER_DIR/inbox"
   install -d -m 0755 "$UPDATER_DIR/status"
 }
@@ -1224,6 +1345,8 @@ Wants=network-online.target
 Type=oneshot
 ExecStart=$UPDATER serve
 TimeoutStartSec=infinity
+Restart=on-failure
+RestartSec=60
 UMask=0077
 ProtectSystem=strict
 ReadWritePaths=$DIR $UPDATER_DIR $(dirname "$UPDATER")
@@ -1431,7 +1554,7 @@ uninstall() {
       ask_yes "Remove Imperium? The database, game server files and settings are kept." || exit 0
     fi
   fi
-  updater_running && die "an update from the panel is running right now. Wait for it to finish, then run this again."
+  hold_updater 2700 || run systemctl stop imperium-updater.service || true
   if [ -e "$UPDATER" ] || [ -f "$UPDATER_UNITS/imperium-updater.path" ]; then
     remove_updater
     ok "removed the updater"
@@ -1501,10 +1624,11 @@ main() {
     exit 0
   fi
   confirm
-  updater_running && die "an update from the panel is running right now. Wait for it to finish, then run this again."
   WORK=$(mktemp -d)
-  trap 'rm -rf "$WORK"; if [ "$INTERACTIVE" = 1 ]; then stty echo 2>/dev/null <&3 || true; fi' EXIT
+  trap 'rm -rf "$WORK"; let_updater_go; if [ "$INTERACTIVE" = 1 ]; then stty echo 2>/dev/null <&3 || true; fi' EXIT
   trap 'exit 130' INT TERM
+  hold_updater 2700 || die "an update or a database restore on this machine is not finished. Run: sudo imperium-updater repair"
+  check_release
   ensure_docker
   open_firewall
   if [ "$WANT_PANEL" = 1 ] || [ "$WANT_API" = 1 ]; then install_stack; fi

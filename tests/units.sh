@@ -191,3 +191,32 @@ grep -q 'without encryption' "$work/said" && fail "a panel on this machine needs
 call_locally http://127.0.0.1:4000
 [ "$(grep -c PANEL_LOCAL_URL "$ETC/node.conf")" = 1 ] || fail "the local address piles up"
 echo "ok pairing"
+
+ADDRESS=new.example.com ADDRESS_KIND=domain TLS=letsencrypt
+printf '# paired\nPANEL_URL=https://old.example.com\nNODE_UUID=u\n' >"$ETC/node.conf"
+OLD_PANEL_URL=https://old.example.com
+move_pairing
+grep -qx 'PANEL_URL=https://new.example.com' "$ETC/node.conf" || fail "the node on this machine keeps the old address"
+[ "$(grep -c '^PANEL_URL=' "$ETC/node.conf")" = 1 ] || fail "the node has two panel addresses"
+grep -qx NODE_UUID=u "$ETC/node.conf" || fail "the node lost its id"
+printf 'PANEL_URL=https://elsewhere.example.com\n' >"$ETC/node.conf"
+move_pairing
+grep -qx 'PANEL_URL=https://elsewhere.example.com' "$ETC/node.conf" || fail "a node of another panel was moved"
+
+kept() {
+  (
+    STATE=$work/state ADDRESS= ADDRESS_KIND= TLS= LE_EMAIL= CERT= KEY=
+    printf "COMPONENTS='panel,api'\nADDRESS='%s'\nADDRESS_KIND='%s'\nTLS='%s'\nLE_EMAIL='%s'\n" "$1" "$2" "$3" "$4" >"$STATE"
+    shift 4
+    parse "$@"
+    load_state
+    printf '%s %s %s\n' "$ADDRESS" "$TLS" "$LE_EMAIL"
+  )
+}
+is() { [ "$1" = "$2" ] || fail "expected '$2', got '$1'"; }
+is "$(kept a.example.com domain letsencrypt me@example.com)" "a.example.com letsencrypt me@example.com"
+is "$(kept a.example.com domain letsencrypt me@example.com --domain b.example.com)" "b.example.com letsencrypt me@example.com"
+is "$(kept a.example.com domain letsencrypt me@example.com --cert /c --key /k)" "a.example.com custom me@example.com"
+is "$(kept 10.0.0.1 ip none '' --domain b.example.com --le-email you@example.com)" "b.example.com letsencrypt you@example.com"
+is "$(kept a.example.com domain none '' --tls none --le-email you@example.com)" "a.example.com none you@example.com"
+echo "ok changed settings"

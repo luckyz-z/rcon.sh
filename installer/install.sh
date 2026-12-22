@@ -44,6 +44,7 @@ NODE_ADDRESS=${IMPERIUM_NODE_ADDRESS:-}
 VERSION=
 VERSION_GIVEN=0
 OLD_VERSION=
+OLD_PANEL_URL=
 BACKUP=
 RELEASE_LINE=
 UPDATER_HELD=0
@@ -333,12 +334,16 @@ load_state() {
   UPGRADE=1
   old_components=$(sed -n "s/^COMPONENTS='\(.*\)'$/\1/p" "$STATE")
   [ "$(sed -n "s/^ADMIN_DONE='\(.*\)'$/\1/p" "$STATE")" = 1 ] && ADMIN_DONE=1
+  [ -n "$TLS" ] || [ -z "$CERT$KEY" ] || TLS=custom
+  new_le_email=$LE_EMAIL
+  asked_tls=$TLS
   for v in ADDRESS ADDRESS_KIND TLS LE_EMAIL PANEL_URL API_URL NODE_ADDRESS; do
     eval "cur=\${$v}"
     [ -n "$cur" ] && continue
     val=$(sed -n "s/^$v='\(.*\)'$/\1/p" "$STATE" | sed "s/'\\\\''/'/g")
     eval "$v=\$val"
   done
+  if [ -z "$asked_tls" ] && [ -n "$new_le_email" ] && [ "$ADDRESS_KIND" = domain ]; then TLS=letsencrypt; fi
   [ -n "$COMPONENTS" ] || COMPONENTS=$old_components
 }
 
@@ -628,6 +633,7 @@ check_answers() {
   VERSION=${VERSION#v}
   installed=$(env_get IMPERIUM_VERSION)
   OLD_VERSION=$installed
+  OLD_PANEL_URL=$(env_get PANEL_URL)
   if [ "$VERSION_GIVEN" = 0 ] && { [ "$WANT_API" = 1 ] || [ "$WANT_PANEL" = 1 ]; } && newer_version "$installed" "$VERSION"; then
     say "Imperium $installed is installed, which is newer than $VERSION, so it stays on $installed"
     VERSION=$installed
@@ -1131,6 +1137,9 @@ install_stack() {
   if [ "$WANT_API" = 1 ]; then dc pull -q postgres >>"$LOG" 2>&1 || die "could not download the Postgres image. Check this machine can reach docker.io. See $LOG."; fi
   dc pull -q caddy >>"$LOG" 2>&1 || die "could not download the Caddy image. Check this machine can reach docker.io. See $LOG."
   dc up -d --remove-orphans >>"$LOG" 2>&1 || die "the containers did not start. Run 'cd $DIR && $COMPOSE logs' to see why."
+  if [ "$UPGRADE" = 1 ]; then
+    dc up -d --no-deps --force-recreate caddy >>"$LOG" 2>&1 || die "the web server could not be started again. Run 'cd $DIR && $COMPOSE logs caddy' to see why."
+  fi
   if [ "$WANT_API" = 1 ]; then
     wait_healthy imperium-api 120 || die "the API did not become healthy. Run 'cd $DIR && $COMPOSE logs api' to see why.${BACKUP:+ The database from before this upgrade is in $BACKUP.}"
     ok "API is up and the database is migrated"
@@ -1521,6 +1530,15 @@ call_locally() {
   mv "$ETC/node.conf.tmp" "$ETC/node.conf"
 }
 
+move_pairing() {
+  now=$(site_url)
+  [ -n "$OLD_PANEL_URL" ] && [ "$OLD_PANEL_URL" != "$now" ] || return 0
+  grep -qxF "PANEL_URL=$OLD_PANEL_URL" "$ETC/node.conf" || return 0
+  { printf 'PANEL_URL=%s\n' "$now"; grep -v '^PANEL_URL=' "$ETC/node.conf"; } >"$ETC/node.conf.tmp"
+  chmod 600 "$ETC/node.conf.tmp"
+  mv "$ETC/node.conf.tmp" "$ETC/node.conf"
+}
+
 install_daemon() {
   step "Installing the daemon"
   install_daemon_binary
@@ -1535,6 +1553,7 @@ install_daemon() {
       [ -n "$t" ] || die "could not make a node token on the local API. See $LOG."
       enrol "http://127.0.0.1:$API_LOCAL_PORT" "$t" "$(site_url)"
     else
+      move_pairing
       grep -qxF "PANEL_URL=$(site_url)" "$ETC/node.conf" && call_locally "http://127.0.0.1:$API_LOCAL_PORT"
       ok "this node is already paired with the local panel"
     fi

@@ -28,6 +28,7 @@ DAEMON_PORT=8080
 SFTP_PORT=2022
 
 COMPONENTS=
+old_components=
 ADDRESS=
 ADDRESS_KIND=
 TLS=
@@ -176,13 +177,21 @@ parse() {
 ARGS_FOR_SUDO=
 quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
+own_file() {
+  case $1 in
+    */*) ;;
+    -*|sh|dash|bash|ash|ksh|zsh|busybox) return 1 ;;
+  esac
+  [ -f "$1" ] && [ -r "$1" ]
+}
+
 become_root() {
   [ "$(id -u)" = 0 ] && return 0
   [ "$DRY" = 1 ] && return 0
   has sudo || die "run this as root, or install sudo. Imperium installs system services, so it needs root."
   printf '  Imperium needs root to install services. Asking sudo.\n'
   keep=IMPERIUM_ADMIN_PASSWORD,IMPERIUM_IMAGE_REGISTRY,IMPERIUM_RELEASE_BASE,IMPERIUM_INSTALLER_URL,IMPERIUM_DIR,IMPERIUM_LOG,IMPERIUM_NODE_ADDRESS,IMPERIUM_TTY,IMPERIUM_ACME_CA,IMPERIUM_NO_IP_LOOKUP,IMPERIUM_SKIP_OS_CHECK,IMPERIUM_API_LOCAL_PORT
-  if [ -f "$0" ] && [ -r "$0" ] && grep -q '^INSTALLER_VERSION=' "$0" 2>/dev/null; then
+  if own_file "$0" && grep -q '^INSTALLER_VERSION=' "$0" 2>/dev/null; then
     eval "exec sudo --preserve-env=$keep sh $(quote "$0") $ARGS_FOR_SUDO"
   fi
   tmp=$(mktemp)
@@ -246,7 +255,7 @@ open_tty() {
 ask() {
   if [ -n "$2" ]; then printf '  %s %s[%s]%s: ' "$1" "$D" "$2" "$R"; else printf '  %s: ' "$1"; fi
   answer=
-  IFS= read -r answer <&3 || answer=
+  IFS= read -r answer <&3 || [ -n "$answer" ] || die "the terminal was closed before every question was answered. Nothing was changed."
   [ -n "$answer" ] || answer=$2
 }
 
@@ -254,9 +263,11 @@ ask_secret() {
   printf '  %s: ' "$1"
   stty -echo 2>/dev/null <&3 || true
   answer=
-  IFS= read -r answer <&3 || answer=
+  closed=0
+  IFS= read -r answer <&3 || [ -n "$answer" ] || closed=1
   stty echo 2>/dev/null <&3 || true
   printf '\n'
+  [ "$closed" = 0 ] || die "the terminal was closed before every question was answered. Nothing was changed."
 }
 
 ask_yes() {
@@ -311,6 +322,15 @@ detect_os() {
     *) die "$(uname -m) is not supported. Imperium runs on 64-bit x86 (amd64) and ARM (arm64)." ;;
   esac
   [ -d /run/systemd/system ] || die "systemd is not running here. Imperium needs systemd to keep its services running."
+}
+
+keep_parts() {
+  if [ "$WANT_PANEL$WANT_API" = 00 ]; then
+    case ,$old_components, in *,api,*) COMPONENTS=api,$COMPONENTS ;; esac
+    case ,$old_components, in *,panel,*) COMPONENTS=panel,$COMPONENTS ;; esac
+  elif [ "$WANT_DAEMON" = 0 ]; then
+    case ,$old_components, in *,daemon,*) COMPONENTS=$COMPONENTS,daemon ;; esac
+  fi
 }
 
 save_state() {
@@ -878,13 +898,18 @@ open_firewall() {
   fi
   [ "$WANT_DAEMON" = 1 ] && ports="$ports $DAEMON_PORT $SFTP_PORT"
   step "Opening ports in $FIREWALL"
+  shut=
   for p in $ports; do
     case $FIREWALL in
-      ufw) run ufw allow "$p/tcp" ;;
-      firewalld) run firewall-cmd --permanent --add-port="$p/tcp" ;;
+      ufw) run ufw allow "$p/tcp" || shut="$shut $p" ;;
+      firewalld) run firewall-cmd --permanent --add-port="$p/tcp" || shut="$shut $p" ;;
     esac
   done
-  [ "$FIREWALL" = firewalld ] && run firewall-cmd --reload
+  if [ "$FIREWALL" = firewalld ]; then run firewall-cmd --reload || shut=$ports; fi
+  if [ -n "$shut" ]; then
+    warn "$FIREWALL did not open these ports, so open them yourself: $(printf '%s' "$shut" | sed 's/^ //'). See $LOG."
+    return 0
+  fi
   ok "opened $(printf '%s' "$ports" | sed -e 's/^ //' -e 's#\([0-9]\)\( \|$\)#\1/tcp\2#g' -e 's/ /, /g')"
 }
 
@@ -1563,7 +1588,7 @@ install_daemon() {
     ok "this node is already paired; kept as it is"
   fi
   write_unit
-  run systemctl enable imperiumd
+  run systemctl enable imperiumd || warn "imperiumd will not start by itself after a reboot. See $LOG."
   run systemctl restart imperiumd || die "imperiumd did not start. Run 'journalctl -u imperiumd' to see why."
   i=0
   while [ "$i" -lt 30 ]; do
@@ -1619,7 +1644,9 @@ uninstall() {
   printf '\n%sUninstalling Imperium%s\n' "$B" "$R"
   if [ "$INTERACTIVE" = 1 ]; then
     if [ "$PURGE" = 1 ]; then
-      ask_yes "Remove Imperium and DELETE all its data, including the database and game server files?" || exit 0
+      printf '\n  This removes Imperium and deletes all its data, including the database and every game server file.\n'
+      ask "Type delete to go on" ""
+      [ "$answer" = delete ] || { printf '\n  Nothing was changed.\n\n'; exit 0; }
     else
       ask_yes "Remove Imperium? The database, game server files and settings are kept." || exit 0
     fi
@@ -1632,7 +1659,7 @@ uninstall() {
   if [ -f "$DIR/compose.yml" ] && has docker; then
     if docker compose version >/dev/null 2>&1; then COMPOSE="docker compose"; elif has docker-compose; then COMPOSE=docker-compose; fi
     if [ -n "$COMPOSE" ]; then
-      if [ "$PURGE" = 1 ]; then dc down -v --remove-orphans >>"$LOG" 2>&1 || true; else dc down --remove-orphans >>"$LOG" 2>&1 || true; fi
+      if [ "$PURGE" = 1 ]; then dc down -v --remove-orphans >>"$LOG" 2>&1 || die "the panel containers and the database volume could not be removed, so $DIR was kept. See $LOG, then run this again."; else dc down --remove-orphans >>"$LOG" 2>&1 || true; fi
       ok "stopped and removed the panel containers"
     fi
   fi
@@ -1696,13 +1723,14 @@ main() {
   confirm
   WORK=$(mktemp -d)
   trap 'rm -rf "$WORK"; let_updater_go; if [ "$INTERACTIVE" = 1 ]; then stty echo 2>/dev/null <&3 || true; fi' EXIT
-  trap 'exit 130' INT TERM
+  trap 'exit 130' INT TERM HUP
   hold_updater 2700 || die "an update or a database restore on this machine is not finished. Run: sudo imperium-updater repair"
   check_release
   ensure_docker
   open_firewall
   if [ "$WANT_PANEL" = 1 ] || [ "$WANT_API" = 1 ]; then install_stack; fi
   if [ "$WANT_DAEMON" = 1 ]; then install_daemon; fi
+  keep_parts
   save_state
   finish
 }

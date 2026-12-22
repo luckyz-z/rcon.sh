@@ -220,3 +220,27 @@ is "$(kept a.example.com domain letsencrypt me@example.com --cert /c --key /k)" 
 is "$(kept 10.0.0.1 ip none '' --domain b.example.com --le-email you@example.com)" "b.example.com letsencrypt you@example.com"
 is "$(kept a.example.com domain none '' --tls none --le-email you@example.com)" "a.example.com none you@example.com"
 echo "ok changed settings"
+
+parts() { (old_components=$1; set_components "$2"; keep_parts; printf '%s\n' "$COMPONENTS"); }
+is "$(parts panel,api daemon)" panel,api,daemon
+is "$(parts panel,api,daemon daemon)" panel,api,daemon
+is "$(parts panel,api,daemon panel,api)" panel,api,daemon
+is "$(parts panel,api panel)" panel
+is "$(parts '' daemon)" daemon
+is "$(parts daemon all)" panel,api,daemon
+echo "ok parts"
+
+printf 'y' >"$work/tty"
+(exec 3<"$work/tty"; ask_yes "Go on?") >/dev/null || fail "an answer without a line end is lost"
+: >"$work/tty"
+(exec 3<"$work/tty"; ask_yes "Go on?") >"$work/said" 2>&1 && fail "a closed terminal counts as yes"
+grep -q 'Nothing was changed' "$work/said" || fail "a closed terminal says nothing"
+printf '\n' >"$work/tty"
+(exec 3<"$work/tty"; ask_yes "Go on?") >/dev/null || fail "Enter does not take the default"
+printf 'INSTALLER_VERSION=0\n' >"$work/sh"
+cp "$work/sh" "$work/install.sh"
+(cd "$work" && own_file sh) && fail "a file called sh in this folder is taken for the installer"
+(cd "$work" && own_file -bash) && fail "a login shell is taken for the installer"
+(cd "$work" && own_file install.sh) || fail "sh install.sh does not run itself again"
+own_file "$work/install.sh" || fail "a path is not taken"
+echo "ok questions"

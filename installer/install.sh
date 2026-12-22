@@ -1516,6 +1516,9 @@ enrol() {
     ok "paired with ${shown:-$panel}, and encrypted"
     return 0
   fi
+  case $token:$panel in
+    imp2_*:http://*) on_this_machine "$panel" || die "this version of the daemon can only pair by sending its key readable, and $panel uses http. Nothing was sent. Install the current version, or give the panel https." ;;
+  esac
   host=$NODE_ADDRESS
   case $host in *:*) host="[$host]" ;; esac
   req=$WORK/enrol.json

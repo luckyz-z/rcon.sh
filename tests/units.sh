@@ -188,6 +188,13 @@ forget
 grep -q '^PANEL_URL=https://panel.example.com$' "$ETC/node.conf" || fail "an older daemon does not get the panel's address"
 grep -q '^PANEL_LOCAL_URL=http://127.0.0.1:3080$' "$ETC/node.conf" || fail "the way over this machine is lost"
 grep -q 'without encryption' "$work/said" && fail "a panel on this machine needs no warning"
+forget
+(OLD_DAEMON=1; export OLD_DAEMON; enrol http://panel.example.com "$NEW") >"$work/said" 2>&1 && fail "an older daemon pairs readable over http"
+[ ! -e "$work/posted" ] || fail "a command for the encrypted way was sent readable"
+grep -q 'Nothing was sent' "$work/said" || fail "nobody hears why an older daemon is not paired"
+(OLD_DAEMON=1; export OLD_DAEMON; enrol https://panel.example.com "$NEW") >"$work/said" 2>&1 || fail "an older daemon is not paired over https any more"
+grep -q '^PANEL_URL=https://panel.example.com$' "$ETC/node.conf" || fail "the panel is not kept over https"
+printf 'PANEL_LOCAL_URL=http://127.0.0.1:3080\n' >>"$ETC/node.conf"
 call_locally http://127.0.0.1:4000
 [ "$(grep -c PANEL_LOCAL_URL "$ETC/node.conf")" = 1 ] || fail "the local address piles up"
 echo "ok pairing"

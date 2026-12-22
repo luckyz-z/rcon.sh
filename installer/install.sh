@@ -353,6 +353,10 @@ load_state() {
   [ -r "$STATE" ] || return 0
   UPGRADE=1
   old_components=$(sed -n "s/^COMPONENTS='\(.*\)'$/\1/p" "$STATE")
+  for part in api panel; do
+    grep -q "^    container_name: imperium-$part$" "$DIR/compose.yml" 2>/dev/null || continue
+    case ,$old_components, in *,$part,*) ;; *) old_components=$part${old_components:+,$old_components} ;; esac
+  done
   [ "$(sed -n "s/^ADMIN_DONE='\(.*\)'$/\1/p" "$STATE")" = 1 ] && ADMIN_DONE=1
   [ -n "$TLS" ] || [ -z "$CERT$KEY" ] || TLS=custom
   new_le_email=$LE_EMAIL

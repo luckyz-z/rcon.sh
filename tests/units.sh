@@ -251,3 +251,23 @@ cp "$work/sh" "$work/install.sh"
 (cd "$work" && own_file install.sh) || fail "sh install.sh does not run itself again"
 own_file "$work/install.sh" || fail "a path is not taken"
 echo "ok questions"
+
+seen() {
+  (
+    COMPONENTS= STATE=$work/state
+    printf "COMPONENTS='%s'\n" "$1" >"$STATE"
+    load_state
+    printf '%s\n' "$COMPONENTS"
+  )
+}
+VERSION=0.5.0-beta.2 TLS=none ADDRESS=10.0.0.1 ADDRESS_KIND=ip
+set_components panel,api
+write_compose
+[ "$(seen daemon)" = panel,api,daemon ] || fail "an add-node run hid the panel and the API: $(seen daemon)"
+[ "$(seen panel,api,daemon)" = panel,api,daemon ] || fail "parts are doubled: $(seen panel,api,daemon)"
+set_components api
+write_compose
+[ "$(seen daemon)" = api,daemon ] || fail "only the API runs here: $(seen daemon)"
+rm -f "$DIR/compose.yml"
+[ "$(seen daemon)" = daemon ] || fail "a node without a panel gained parts: $(seen daemon)"
+echo "ok parts that an older installer forgot"

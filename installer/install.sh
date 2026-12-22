@@ -22,7 +22,7 @@ UPDATER_UNITS=/etc/systemd/system
 LAYOUT=1
 RELEASE_KEYS=MCowBQYDK2VwAyEAZqh/JY1TNgAg/+dL4/gr6XXTly3kwBbIFv1eCp437po=
 INDEX_URL=https://github.com/imperiumhq/daemon/releases/download/release-index/index.json
-PINNED='release 0.5.0-beta.1 layout=1 api=sha256:c6360d8f18d8e3a6af05a21be91c11c9807c7727bb300ffb63b0e3c5731596e5 panel=sha256:7179aaa3707fe90d96f3a896e000c12d654fbc75ef2ce30a5ae53fc99f620ad3 linux-amd64=887ff0e46f18d0eaf1dc15e4a059ccde48ec5165a5e27dc0a99cf85df9862416 linux-arm64=80785a95b2bf199d61cab6467c23e2affb16cfad2d46f66f43ee490f06b2eecd'
+PINNED='release 0.5.0-beta.1 layout=1 api=sha256:c6360d8f18d8e3a6af05a21be91c11c9807c7727bb300ffb63b0e3c5731596e5 panel=sha256:7179aaa3707fe90d96f3a896e000c12d654fbc75ef2ce30a5ae53fc99f620ad3 daemon=v0.5.0-beta.1.1 linux-amd64=d4d0afe6107d61bba0ea911fe70e750dd395d12ea15e0b7ecc666ce97683cc97 linux-arm64=7bd4be0635b146538b45565eaf9cf90717f2ce45d4af59f172695f68e21b3f3a'
 API_LOCAL_PORT=${IMPERIUM_API_LOCAL_PORT:-3080}
 DAEMON_PORT=8080
 SFTP_PORT=2022
@@ -1218,11 +1218,20 @@ open_list() {
 release_line() { awk -v v="$1" '($1 == "release" || $1 == "withdrawn") && $2 == v {print; exit}'; }
 release_field() { printf '%s\n' "$RELEASE_LINE" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -n 1; }
 
+list_missing() {
+  case $DL in
+    curl) code=$(curl -sIL -o /dev/null -w '%{http_code}' --connect-timeout 10 --max-time 30 "$INDEX_URL" 2>/dev/null) || true ;;
+    wget) code=$(wget -S -q --spider --tries=1 --timeout=30 "$INDEX_URL" 2>&1 | awk '/^  HTTP\//{c=$2} END{print c}') ;;
+  esac
+  [ "${code:-000}" = 404 ]
+}
+
 check_release() {
   step "Checking the release"
-  RELEASE_LINE=$(printf '%s\n' "$PINNED" | release_line "$VERSION")
-  if [ -n "$RELEASE_LINE" ]; then
-    say "$VERSION came out before releases were signed, so it is checked against digests written into this installer"
+  pinned=$(printf '%s\n' "$PINNED" | release_line "$VERSION")
+  RELEASE_LINE=
+  if [ -n "$pinned" ] && list_missing; then
+    say "there is no signed list of releases yet"
   else
     ensure_openssl
     fetch "$INDEX_URL" "$WORK/index.json" || die "could not download the signed list of releases from $INDEX_URL. Nothing was changed. Check this machine can reach it."
@@ -1231,7 +1240,7 @@ check_release() {
     issued=$(awk '$1 == "issued" {print $2; exit}' "$WORK/list")
     [ "${issued:-0}" -ge "${seen:-0}" ] || die "the list of releases is older than one this machine has seen before, so nothing was installed. Try again later."
     RELEASE_LINE=$(release_line "$VERSION" <"$WORK/list")
-    [ -n "$RELEASE_LINE" ] || die "$VERSION is not in the signed list of releases, so nothing was installed."
+    [ -n "$RELEASE_LINE$pinned" ] || die "$VERSION is not in the signed list of releases, so nothing was installed."
     ok "the release list is signed by Imperium"
   fi
   case $RELEASE_LINE in
@@ -1240,6 +1249,10 @@ check_release() {
       warn "$VERSION was withdrawn. It is repaired because it is installed here; update to a newer one soon."
       ;;
   esac
+  if [ -n "$pinned" ]; then
+    RELEASE_LINE=$pinned
+    say "$VERSION came out before releases were signed, so it is checked against digests written into this installer"
+  fi
   needs=$(release_field layout)
   [ "${needs:-1}" -le "$LAYOUT" ] || die "$VERSION needs a newer installer than this one ($INSTALLER_VERSION). Run: curl -fsSL https://rcon.sh | sudo sh"
 }
@@ -1275,7 +1288,8 @@ backup_before_upgrade() {
 }
 
 fetch_imperiumd() {
-  tag=v$VERSION
+  tag=$(release_field daemon)
+  tag=${tag:-v$VERSION}
   asset=imperiumd-$tag-linux-$ARCH
   [ -s "$WORK/$asset" ] && return 0
   want=$(release_field "linux-$ARCH")

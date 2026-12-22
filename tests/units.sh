@@ -62,8 +62,10 @@ openssl genpkey -algorithm ed25519 -out "$work/one.pem"
 openssl genpkey -algorithm ed25519 -out "$work/two.pem"
 public() { openssl pkey -in "$1" -pubout | sed '/^-/d' | tr -d '\n'; }
 h() { printf "%064d" "$1"; }
+old_beta="release 0.5.0-beta.1 layout=1 api=sha256:$(h 9) panel=sha256:$(h 9) linux-amd64=$(h 9) linux-arm64=$(h 9)"
 cat >"$work/list" <<EOF
 issued 100
+$old_beta
 release 0.6.0 layout=1 api=sha256:$(h 1) panel=sha256:$(h 2) linux-amd64=$(h 3) linux-arm64=$(h 4)
 release 0.7.0 layout=2 api=sha256:$(h 5) panel=sha256:$(h 6) linux-amd64=$(h 7) linux-arm64=$(h 8)
 withdrawn 0.5.5 layout=1 api=sha256:$(h 9) panel=sha256:$(h 9) linux-amd64=$(h 9) linux-arm64=$(h 9)
@@ -72,6 +74,8 @@ sign "$work/list" "$work/one.pem" >"$work/good.json"
 sign "$work/list" "$work/two.pem" >"$work/foreign.json"
 sed 's/"list":"[^"]*"/"list":"'"$(sed 's/0.6.0/0.6.1/' "$work/list" | base64 | tr -d '\n')"'"/' "$work/good.json" >"$work/changed.json"
 printf '{}' >"$work/empty.json"
+sed 's/^release 0.5.0-beta.1 /withdrawn 0.5.0-beta.1 /' "$work/list" >"$work/withdrawn"
+sign "$work/withdrawn" "$work/one.pem" >"$work/withdrawn.json"
 
 RELEASE_KEYS=$(public "$work/one.pem")
 open_list "$work/good.json" || fail "a good list is refused"
@@ -86,6 +90,7 @@ echo "ok signatures"
 try() {
   (
     fetch() { cp "$work/$SERVED" "$2"; }
+    list_missing() { [ "$SERVED" = missing ]; }
     has_ed25519() { [ "${NO_OPENSSL:-0}" = 0 ]; }
     pkg_install() { return 1; }
     UPDATER_DIR=$work/seen NODE_STATE=$work/seen
@@ -104,9 +109,29 @@ try 0.5.5 0.5.5 api | grep -qx "sha256:$(h 9)" || fail "a withdrawn version that
 NO_OPENSSL=1 try 0.6.0 "" api | grep -q 'Nothing was changed. Install openssl' || fail "it goes on without OpenSSL"
 SERVED=foreign.json
 try 0.6.0 "" api | grep -q 'not signed by Imperium' || fail "a foreign list goes on"
-NO_OPENSSL=1 try 0.5.0-beta.1 "" linux-amd64 | grep -qx 887ff0e46f18d0eaf1dc15e4a059ccde48ec5165a5e27dc0a99cf85df9862416 || fail "beta.1 does not install any more"
-try 0.5.0-beta.1 "" api | grep -q 'before releases were signed' || fail "beta.1 does not say how it is checked"
+try 0.5.0-beta.1 "" api | grep -q 'not signed by Imperium' || fail "beta.1 goes on with a foreign list"
+AMD=d4d0afe6107d61bba0ea911fe70e750dd395d12ea15e0b7ecc666ce97683cc97
+SERVED=unreachable
+try 0.5.0-beta.1 "" api 2>/dev/null | grep -q 'could not download the signed list' || fail "beta.1 goes on when the list can not be read"
+SERVED=missing
+NO_OPENSSL=1 try 0.5.0-beta.1 "" linux-amd64 | grep -qx "$AMD" || fail "beta.1 does not install without a list"
+SERVED=withdrawn.json
+try 0.5.0-beta.1 "" api | grep -q 'was withdrawn. Pick' || fail "a withdrawn beta.1 is installed"
+try 0.5.0-beta.1 0.5.0-beta.1 linux-amd64 | grep -qx "$AMD" || fail "a withdrawn beta.1 is repaired with another daemon"
 SERVED=good.json
+try 0.5.0-beta.1 "" linux-amd64 | grep -qx "$AMD" || fail "beta.1 does not get the updated daemon"
+try 0.5.0-beta.1 "" daemon | grep -qx v0.5.0-beta.1.1 || fail "beta.1 does not name the updated daemon"
+try 0.5.0-beta.1 "" api | grep -q 'before releases were signed' || fail "beta.1 does not say how it is checked"
+for sum in 887ff0e46f18d0eaf1dc15e4a059ccde48ec5165a5e27dc0a99cf85df9862416 80785a95b2bf199d61cab6467c23e2affb16cfad2d46f66f43ee490f06b2eecd; do
+  grep -q "$sum" "$root/installer/install.sh" && fail "the installer names a daemon that must not be installed"
+done
+(
+  fetch() { printf '%s\n' "$1" >"$work/asked"; return 1; }
+  VERSION=0.5.0-beta.1 ARCH=amd64 BIN=$work/none
+  RELEASE_LINE=$PINNED
+  fetch_imperiumd >/dev/null
+) || true
+grep -qx 'https://github.com/imperiumhq/daemon/releases/download/v0.5.0-beta.1.1/imperiumd-v0.5.0-beta.1.1-linux-amd64' "$work/asked" || fail "beta.1 downloads another daemon"
 printf '{"issued_at":101}' >"$work/seen/seen.json"
 try 0.6.0 "" api | grep -q 'older than one' || fail "an older list goes on"
 printf '{"issued_at":99}' >"$work/seen/seen.json"

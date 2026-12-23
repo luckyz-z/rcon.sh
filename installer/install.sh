@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-INSTALLER_VERSION=0.5.0-beta.1
-BETA_VERSION=0.5.0-beta.1
+INSTALLER_VERSION=0.5.0-beta.2
+BETA_VERSION=0.5.0-beta.2
 STABLE_VERSION=
 
 REGISTRY=${IMPERIUM_IMAGE_REGISTRY:-ghcr.io/imperiumhq}

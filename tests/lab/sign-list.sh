@@ -33,6 +33,6 @@ public=$(openssl pkey -in "$key" -pubout | sed '/^-/d' | tr -d '\n')
 sed -i \
   -e "s|^RELEASE_KEYS=.*|RELEASE_KEYS=$public|" \
   -e "s|^INDEX_URL=.*|INDEX_URL=http://10.0.2.2:8000/index.json|" \
-  -e "s|^PINNED=.*|PINNED=|" \
+  -e "/^PINNED='/,/'\$/c\\PINNED=" \
   "$www/install.sh"
 cat "$work/list"

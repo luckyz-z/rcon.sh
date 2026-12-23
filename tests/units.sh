@@ -128,7 +128,7 @@ done
 (
   fetch() { printf '%s\n' "$1" >"$work/asked"; return 1; }
   VERSION=0.5.0-beta.1 ARCH=amd64 BIN=$work/none
-  RELEASE_LINE=$PINNED
+  RELEASE_LINE=$(printf '%s\n' "$PINNED" | release_line 0.5.0-beta.1)
   fetch_imperiumd >/dev/null
 ) || true
 grep -qx 'https://github.com/imperiumhq/daemon/releases/download/v0.5.0-beta.1.1/imperiumd-v0.5.0-beta.1.1-linux-amd64' "$work/asked" || fail "beta.1 downloads another daemon"

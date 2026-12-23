@@ -22,7 +22,8 @@ UPDATER_UNITS=/etc/systemd/system
 LAYOUT=1
 RELEASE_KEYS=MCowBQYDK2VwAyEAZqh/JY1TNgAg/+dL4/gr6XXTly3kwBbIFv1eCp437po=
 INDEX_URL=https://github.com/imperiumhq/daemon/releases/download/release-index/index.json
-PINNED='release 0.5.0-beta.1 layout=1 api=sha256:c6360d8f18d8e3a6af05a21be91c11c9807c7727bb300ffb63b0e3c5731596e5 panel=sha256:7179aaa3707fe90d96f3a896e000c12d654fbc75ef2ce30a5ae53fc99f620ad3 daemon=v0.5.0-beta.1.1 linux-amd64=d4d0afe6107d61bba0ea911fe70e750dd395d12ea15e0b7ecc666ce97683cc97 linux-arm64=7bd4be0635b146538b45565eaf9cf90717f2ce45d4af59f172695f68e21b3f3a'
+PINNED='release 0.5.0-beta.2 layout=1 api=sha256:6c8d4ad78e126ddab96c9233f311104ea8d172696aed34fff95b26de7edd0ad1 panel=sha256:0baadb93ffeea4d34834db142bb4b8db925d539e29dc1c02e3460336ae6e3bb7 daemon=v0.5.0-beta.2 linux-amd64=19c6783e4e643376f8a84fe5a010a3cc4cf0475c61c34947532ae57b80da4175 linux-arm64=2168ade2fb701216c1d9f668c0a395bcdfa52683cf951be26144942781fd673c
+release 0.5.0-beta.1 layout=1 api=sha256:c6360d8f18d8e3a6af05a21be91c11c9807c7727bb300ffb63b0e3c5731596e5 panel=sha256:7179aaa3707fe90d96f3a896e000c12d654fbc75ef2ce30a5ae53fc99f620ad3 daemon=v0.5.0-beta.1.1 linux-amd64=d4d0afe6107d61bba0ea911fe70e750dd395d12ea15e0b7ecc666ce97683cc97 linux-arm64=7bd4be0635b146538b45565eaf9cf90717f2ce45d4af59f172695f68e21b3f3a'
 API_LOCAL_PORT=${IMPERIUM_API_LOCAL_PORT:-3080}
 DAEMON_PORT=8080
 SFTP_PORT=2022
